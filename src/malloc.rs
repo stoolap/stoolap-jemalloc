@@ -63,6 +63,11 @@ pub unsafe fn alloc_slow(size: usize, align: usize, zero: bool, profiling: bool)
     } else {
         None
     };
+    if os::exiting() {
+        // The whole class, as a free may put the memory in the thread's cache
+        let size = class.map_or(size, |c| CLASS_SIZE[c] as usize);
+        return huge::alloc(size, align, zero, null_mut());
+    }
     let t = tcache::get_or_init();
     // What the allocation takes from the heap
     let usable = match class {
@@ -176,6 +181,9 @@ pub unsafe fn dealloc(ptr: *mut u8, size: usize, align: usize) {
 
 #[inline(never)]
 unsafe fn dealloc_slow(ptr: *mut u8, size: usize, align: usize) {
+    if os::exiting() {
+        return;
+    }
     let class = if align <= PAGE {
         class_for(size, align)
     } else {
@@ -240,6 +248,9 @@ unsafe fn realloc_kept(
     new_size: usize,
     usable: usize,
 ) -> *mut u8 {
+    if os::exiting() {
+        return ptr;
+    }
     let Some(interval) = count(tcache::current(), usable) else {
         return ptr;
     };
@@ -261,7 +272,7 @@ unsafe fn realloc_slow(
     new_size: usize,
     profiling: bool,
 ) -> *mut u8 {
-    if !is_sampled(ptr) && align <= PAGE {
+    if !is_sampled(ptr) && align <= PAGE && !os::exiting() {
         match (class_for(size, align), class_for(new_size, align)) {
             (Some(a), Some(b)) => {
                 let usable = CLASS_SIZE[b] as usize;
@@ -298,4 +309,76 @@ unsafe fn realloc_move(
         dealloc(ptr, size, align);
     }
     new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHAPES: [(usize, usize); 9] = [
+        (16, 8),
+        (100, 8),
+        (100, 64),
+        (5000, 8),
+        (32_768, 8),
+        (33_000, 8),
+        (200_000, 16),
+        (10_000, 16_384),
+        (3 << 20, 8),
+    ];
+
+    unsafe fn filled(size: usize, align: usize, byte: u8) -> *mut u8 {
+        let p = alloc(size, align, false);
+        assert!(!p.is_null() && p.addr().is_multiple_of(align));
+        ptr::write_bytes(p, byte, size);
+        p
+    }
+
+    unsafe fn holds(p: *mut u8, size: usize, byte: u8) -> bool {
+        core::slice::from_raw_parts(p, size)
+            .iter()
+            .all(|b| *b == byte)
+    }
+
+    /// `SpinLock::lock` refuses the thread the process exits on, so this
+    /// fails when a path of that thread, its cache's destructor too, takes one
+    #[test]
+    fn an_exiting_process_takes_no_lock() {
+        std::thread::spawn(|| unsafe {
+            let mut live = Vec::new();
+            for (size, align) in SHAPES {
+                for _ in 0..12 {
+                    live.push((filled(size, align, 1), size, align));
+                }
+            }
+            os::EXITING.set(true);
+            // Past what the cache holds of each class
+            for (size, align) in SHAPES {
+                for _ in 0..12 {
+                    live.push((filled(size, align, 1), size, align));
+                }
+                let zeroed = alloc_zeroed(size, align, false);
+                assert!(holds(zeroed, size, 0));
+                dealloc(zeroed, size, align);
+            }
+            for (p, size, align) in live {
+                assert!(holds(p, size, 1));
+                // In place, to another class, and out of the classes
+                let p = realloc(p, size, align, size + 1, false);
+                let p = realloc(p, size + 1, align, 2 * size, false);
+                let p = realloc(p, 2 * size, align, size + (2 << 20), false);
+                assert!(holds(p, size, 1));
+                dealloc(p, size + (2 << 20), align);
+            }
+            // More frees than a cache takes
+            let many: Vec<_> = (0..300).map(|_| filled(24, 8, 2)).collect();
+            for p in many {
+                dealloc(p, 24, 8);
+            }
+            crate::decay();
+            crate::purge();
+        })
+        .join()
+        .unwrap();
+    }
 }

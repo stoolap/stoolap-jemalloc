@@ -59,7 +59,7 @@ pub unsafe fn alloc(size: usize, align: usize, zero: bool, sample: *mut Sample) 
     let ps = os::page_size();
     let offset = ps.max(align);
     let usable = os::round_up(size.max(1), ps);
-    if offset == ps {
+    if offset == ps && !os::exiting() {
         let h = cache_take(usable);
         if !h.is_null() {
             (*h).sample = sample;

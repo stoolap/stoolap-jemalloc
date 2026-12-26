@@ -118,12 +118,18 @@ unsafe impl GlobalAlloc for Jemalloc {
 /// threads allocate, so a program that pauses calls this from a thread it
 /// already has, in place of the background thread
 pub fn decay() {
+    if os::exiting() {
+        return;
+    }
     unsafe { arena::decay_tick() }
 }
 
 /// Returns the calling thread's cached objects, then every free page and
 /// cached huge mapping, to the OS
 pub fn purge() {
+    if os::exiting() {
+        return;
+    }
     unsafe {
         let t = tcache::current();
         if !t.is_null() {

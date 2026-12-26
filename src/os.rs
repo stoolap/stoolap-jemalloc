@@ -80,6 +80,44 @@ pub fn ncpus() -> usize {
     sys::ncpus().max(1)
 }
 
+/// Whether the process is exiting on this thread, with every other thread
+/// stopped. Windows stops them wherever they are and then runs this
+/// thread's thread-local destructors. A lock that a stopped thread held
+/// stays locked, and what it guards may be half changed, so from here on
+/// the allocator takes no lock: frees do nothing, and memory that the
+/// thread's cache does not hold is mapped from the OS.
+#[cfg(all(windows, not(miri), not(test)))]
+#[inline]
+pub fn exiting() -> bool {
+    #[cfg_attr(
+        target_arch = "x86",
+        link(name = "ntdll", kind = "raw-dylib", import_name_type = "undecorated")
+    )]
+    #[cfg_attr(not(target_arch = "x86"), link(name = "ntdll", kind = "raw-dylib"))]
+    unsafe extern "system" {
+        fn RtlDllShutdownInProgress() -> u8;
+    }
+    unsafe { RtlDllShutdownInProgress() != 0 }
+}
+
+/// Elsewhere the other threads run on until the process is gone
+#[cfg(all(any(not(windows), miri), not(test)))]
+#[inline(always)]
+pub fn exiting() -> bool {
+    false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to act as the thread the process exits on
+    pub static EXITING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn exiting() -> bool {
+    EXITING.get()
+}
+
 #[cfg(all(unix, not(miri)))]
 mod sys {
     use super::round_up;
