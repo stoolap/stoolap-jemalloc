@@ -356,6 +356,9 @@ unsafe fn alloc_sampled(size: usize, align: usize, zero: bool, sample: *mut Samp
 
 /// Frees a sampled allocation and takes it out of the live counts
 pub(crate) unsafe fn sample_free(ptr: *mut u8) {
+    if os::exiting() {
+        return;
+    }
     let huge = (*head_of(ptr)).kind == KIND_HUGE;
     let sample = if huge {
         (*huge::head(ptr)).sample

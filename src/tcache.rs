@@ -19,6 +19,7 @@
 
 use crate::arena::{self, Arena};
 use crate::base::Pool;
+use crate::os;
 use crate::prof;
 use crate::size_class::{CACHE_CAP, NCACHED, NSMALL, TOTAL_SLOTS};
 use core::cell::Cell;
@@ -86,6 +87,10 @@ struct Guard;
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        // The cache serves the destructors that run after this one
+        if os::exiting() {
+            return;
+        }
         let t = CURRENT.with(|c| c.replace(state(DEAD)));
         if t.addr() > DEAD {
             unsafe {

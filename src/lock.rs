@@ -38,6 +38,11 @@ impl<T> SpinLock<T> {
 
     #[inline]
     pub fn lock(&self) -> SpinGuard<'_, T> {
+        #[cfg(test)]
+        assert!(
+            !crate::os::exiting(),
+            "a lock taken while the process exits may never be free"
+        );
         if self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)

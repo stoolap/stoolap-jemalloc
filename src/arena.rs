@@ -591,7 +591,7 @@ pub unsafe fn decay_tick() {
 /// arena's pages lock, which comes before both caches' locks.
 pub(crate) unsafe fn map_or_make_room(len: usize, align: usize) -> *mut u8 {
     let p = os::map_aligned(len, align);
-    if !p.is_null() {
+    if !p.is_null() || os::exiting() {
         return p;
     }
     spare_decay(true);
